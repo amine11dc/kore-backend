@@ -3,7 +3,12 @@ const express = require("express");
 const Console = require("./ConsoleUtils");
 const CryptoUtils = require("./CryptoUtils");
 const bodyParser = require('body-parser');
+const helmet = require('helmet');
+const cors = require('cors');
+const mongoSanitize = require('express-mongo-sanitize');
+const hpp = require('hpp');
 const AntiCheat = require('./AntiCheatUtils');
+const SecurityUtils = require('./SecurityUtils');
 const { handlePartyUpdate } = require("./BeastRoomUtils");
 
 const {
@@ -38,7 +43,17 @@ const app = express();
 const Title = "StumbleBeast";
 const PORT = process.env.PORT || 8080;
 const IsMaintenanceActive = false;
-app.use(express.text({ type: "*/*" }));
+
+app.disable("x-powered-by");
+app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: false }));
+
+const corsOrigins = String(process.env.CorsOrigins || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+app.use(cors({ origin: corsOrigins.length > 0 ? corsOrigins : false }));
+
+app.use(express.text({ type: "*/*", limit: "2mb" }));
 app.use((req, res, next) => {
   if (typeof req.body === "string") {
     try {
@@ -49,7 +64,9 @@ app.use((req, res, next) => {
   next();
 });
 app.post("/party/update", handlePartyUpdate);
-app.use(express.json());
+app.use(express.json({ limit: "2mb" }));
+app.use(mongoSanitize());
+app.use(hpp());
 /* app.use((req, res, next) => {
     if (req.path.startsWith('/') && req.path.length > 50) {
         try {
@@ -96,7 +113,7 @@ app.use(authenticate);
 
 app.post("/photon/auth", VerifyPhoton);
 app.get("/matchmaking/filter", MatchmakingController.getMatchmakingFilter);
-app.post('/user/login', UserController.login);
+app.post('/user/login', SecurityUtils.loginLimiter, UserController.login);
 app.get('/usersettings', UserController.getSettings);
 app.post('/user/updateusername', UserController.updateUsername);
 app.post('/user/update', UserController.updateUsername);
@@ -108,23 +125,28 @@ app.post('/user/profile', UserController.getProfile);
 app.post('/user-equipped-cosmetics/update', UserController.updateCosmetics);
 app.post('/user/cosmetics/addskin', UserController.addSkin);
 app.post('/user/inventory/selection', UserController.setEquippedCosmetic);
-app.get('/round/finish/:round', RoundController.finishRound);
-app.get('/round/finishv2/:round', RoundController.finishRound);
-app.post("/round/finish/v3/:region/:appid/:jwt", RoundController.finishRound)
-app.post('/round/customroundfinish/:region/:appid/:naosei', RoundController.finishCustomRound);
-app.post('/round/finish/v4/:round', RoundController.finishRoundV4);
-app.post('/round/eventfinish/v4/:round', RoundController.finishRoundV4);
-app.post('/round/eventfinish/v3/:region/:appid/:jwt/:eventId', RoundController.finishEventRoundV3);
+const roundGuards = [
+  SecurityUtils.roundLimiter,
+  SecurityUtils.mutationGuard({ windowMs: 1500 }),
+  SecurityUtils.idempotency(),
+];
+app.get('/round/finish/:round', roundGuards, RoundController.finishRound);
+app.get('/round/finishv2/:round', roundGuards, RoundController.finishRound);
+app.post("/round/finish/v3/:region/:appid/:jwt", roundGuards, RoundController.finishRound)
+app.post('/round/customroundfinish/:region/:appid/:naosei', SecurityUtils.roundLimiter, RoundController.finishCustomRound);
+app.post('/round/finish/v4/:round', roundGuards, RoundController.finishRoundV4);
+app.post('/round/eventfinish/v4/:round', roundGuards, RoundController.finishRoundV4);
+app.post('/round/eventfinish/v3/:region/:appid/:jwt/:eventId', roundGuards, RoundController.finishEventRoundV3);
 app.get('/battlepass', BattlePassController.getBattlePass);
-app.post('/battlepass/claimv3', BattlePassController.claimReward);
-app.get('/battlepass/purchasev2', BattlePassController.purchaseBattlePass);
-app.post('/battlepass/complete', BattlePassController.completeBattlePass);
-app.get('/economy/purchase/:item', EconomyController.purchase); 
-app.get('/economy/purchasegacha/:itemId/:count', EconomyController.purchaseGasha); 
-app.get('/economy/purchaseluckyspin', EconomyController.purchaseLuckySpin); 
-app.get('/economy/purchasedrop/:itemId/:count', EconomyController.purchaseDrop); 
-app.post('/economy/purchaseluckyspinwheel', EconomyController.purchaseLuckySpinWheel);
-app.post('/economy/purchaseepicspin', EconomyController.purchaseEpicSpinWheel);
+app.post('/battlepass/claimv3', SecurityUtils.purchaseLimiter, SecurityUtils.idempotency(), BattlePassController.claimReward);
+app.get('/battlepass/purchasev2', SecurityUtils.purchaseLimiter, SecurityUtils.mutationGuard({ windowMs: 2000 }), BattlePassController.purchaseBattlePass);
+app.post('/battlepass/complete', SecurityUtils.purchaseLimiter, BattlePassController.completeBattlePass);
+app.get('/economy/purchase/:item', SecurityUtils.purchaseLimiter, SecurityUtils.mutationGuard({ windowMs: 2000 }), EconomyController.purchase); 
+app.get('/economy/purchasegacha/:itemId/:count', SecurityUtils.purchaseLimiter, SecurityUtils.mutationGuard({ windowMs: 2000 }), EconomyController.purchaseGasha); 
+app.get('/economy/purchaseluckyspin', SecurityUtils.purchaseLimiter, SecurityUtils.mutationGuard({ windowMs: 2000 }), EconomyController.purchaseLuckySpin);
+app.get('/economy/purchasedrop/:itemId/:count', SecurityUtils.purchaseLimiter, SecurityUtils.mutationGuard({ windowMs: 2000 }), EconomyController.purchaseDrop);
+app.post('/economy/purchaseluckyspinwheel', SecurityUtils.purchaseLimiter, SecurityUtils.idempotency(), EconomyController.purchaseLuckySpinWheel);
+app.post('/economy/purchaseepicspin', SecurityUtils.purchaseLimiter, SecurityUtils.idempotency(), EconomyController.purchaseEpicSpinWheel);
 app.post('/economy/:currencyType/give/:amount', EconomyController.giveCurrency); 
 app.get('/missions', MissionsController.getMissions);
 app.post('/missions/:missionId/rewards/claim/v2', MissionsController.claimMissionReward);
@@ -144,7 +166,21 @@ app.get("/user/news", NewsController.GetNews);
 app.post('/analytics', AnalyticsController.analytic);
 app.get('/highscore/:type/list/', UserController.getHighscore);
 app.get("/social/interactions", SocialController.getInteractions);
-app.post("/user/cheat", CheatController.reportCheat);
+app.post(
+  "/user/cheat",
+  SecurityUtils.reportLimiter,
+  SecurityUtils.validateBody({
+    reportedStumbleId: { type: "string", maxLength: 64 },
+    reason: { required: true, type: "string", minLength: 3, maxLength: 500 },
+  }),
+  CheatController.reportCheat
+);
+app.use(
+  "/admin/anticheat",
+  SecurityUtils.requireAdmin,
+  SecurityUtils.adminLimiter,
+  SecurityUtils.auditAdmin("anticheat")
+);
 app.get("/admin/anticheat/reports", CheatController.listReports);
 app.post("/admin/anticheat/ban", CheatController.banUser);
 app.post("/admin/anticheat/unban", CheatController.unbanUser);
@@ -160,7 +196,7 @@ app.post("/tournamentx/:tournamentId/join", TournamentXController.join);
 app.post("/tournamentx/:tournamentId/join/v2", TournamentXController.join);
 app.post("/tournamentx/:tournamentId/leave", TournamentXController.leave);
 app.post("/tournamentx/:tournamentId/leave/v2", TournamentXController.leave);
-app.post("/round/tournament/finish/v2", TournamentXController.finish); 
+app.post("/round/tournament/finish/v2", SecurityUtils.roundLimiter, SecurityUtils.idempotency(), TournamentXController.finish); 
 
 app.listen(PORT, () => {
   const currentDate = new Date().toLocaleString().replace(",", " |");

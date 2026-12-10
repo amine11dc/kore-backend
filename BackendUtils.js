@@ -9,6 +9,7 @@ const CryptoUtils = require("./CryptoUtils");
 const axios = require('axios');
 const zlib = require('zlib');
 const AntiCheat = require("./AntiCheatUtils");
+const SecurityUtils = require("./SecurityUtils");
 
 const SharedUtils = require("./SharedUtils.js");
 const SharedData = require("./shared.json");
@@ -296,6 +297,7 @@ class Database {
 
 
 const database = new Database();
+SecurityUtils.setDatabase(database);
 database.connect().catch(err => {
   console.error('Database connection error:', err);
   process.exit(1);
@@ -4666,7 +4668,8 @@ class CheatController {
   static async reportCheat(req, res) {
     try {
       const { user } = req;
-      const { reportedStumbleId, reason } = req.body;
+      const { reportedStumbleId } = req.body;
+      const reason = String(req.body.reason || '').trim();
 
       if (!reason) {
         return res.status(400).json({ success: false, message: 'Reason is required' });
@@ -4676,13 +4679,25 @@ class CheatController {
         ? await UserModel.findByStumbleId(reportedStumbleId)
         : null;
 
+      // Time and date-based dedup: one report per reporter/target/day.
+      const targetKey = reported?.deviceId || reportedStumbleId || 'unknown';
+      const reportResult = await SecurityUtils.getStore().addReport(
+        user.deviceId,
+        targetKey,
+        reason
+      );
+
+      if (reportResult.duplicate) {
+        return res.status(200).json({ success: true, duplicate: true });
+      }
+
       const cheatReport = {
         id: CryptoUtils.GenerateId(),
         reporterDeviceId: user.deviceId,
         reporterUsername: user.username,
         reportedStumbleId: reportedStumbleId || null,
         reportedUsername: reported?.username || null,
-        reason: reason.trim(),
+        reason,
         timestamp: new Date(),
         reviewed: false
       };
@@ -4690,15 +4705,26 @@ class CheatController {
       await database.collections.Anticheat.insertOne(cheatReport);
       Console.warn('AntiCheat', `Report de ${user.username} contra ${reported?.username || reportedStumbleId}: ${reason}`);
 
-      // Acumula flag no suspeito
+      // Accumulate a flag on the suspect; reports alone never auto-ban by default.
       if (reported) {
-        const flags = AntiCheat.addFlag(reported.deviceId, `report: ${reason}`);
+        const flags = await AntiCheat.addFlag(reported.deviceId, `report: ${reason}`, {
+          reporter: user.username,
+          reportId: cheatReport.id
+        });
+        const stats = await AntiCheat.getReportStats(reported.deviceId);
 
-        if (AntiCheat.shouldAutoBan(reported.deviceId)) {
-          await UserModel.update(reported.stumbleId, { isBanned: true, banReason: 'Auto-ban: múltiplos reports' });
-          AntiCheat.clearFlags(reported.deviceId);
-          Console.warn('AntiCheat', `Auto-ban aplicado em ${reported.username} por múltiplos reports`);
-          await CheatController._sendWebhook(reported, 'Auto-ban por reports', flags);
+        if (AntiCheat.isAutoBanReportsEnabled() && (await AntiCheat.shouldAutoBan(reported.deviceId))) {
+          await UserModel.update(reported.stumbleId, { isBanned: true, banReason: 'Auto-ban: multiple reports' });
+          await AntiCheat.clearFlags(reported.deviceId);
+          Console.warn('AntiCheat', `Auto-ban applied to ${reported.username} after reports`);
+          await CheatController._sendWebhook(reported, 'Auto-ban after reports', flags, 'Banido');
+        } else if (flags >= AntiCheat.LIMITS.reportsForReview) {
+          await CheatController._sendWebhook(
+            reported,
+            `Reports: ${stats.reports} (${stats.distinctReporters} reporters)`,
+            flags,
+            'Revisão recomendada'
+          );
         }
       }
 
@@ -4711,7 +4737,7 @@ class CheatController {
 
   // Chamado internamente após cada round pra checar anomalias
   static async checkRound(user, { xpGained = 0, crownsGained = 0, skillRatingGained = 0 }) {
-    const { flagged, reasons } = AntiCheat.checkRoundRewards({
+    const { flagged, reasons } = await AntiCheat.checkRoundRewards({
       xpGained, crownsGained, skillRatingGained,
       deviceId: user.deviceId
     });
@@ -4730,11 +4756,15 @@ class CheatController {
       reviewed: false
     });
 
-    if (AntiCheat.shouldAutoBan(user.deviceId)) {
+    const flags = await AntiCheat.getFlagCount(user.deviceId);
+
+    if (await AntiCheat.shouldAutoBanRounds(user.deviceId)) {
       await UserModel.update(user.stumbleId, { isBanned: true, banReason: reasons.join(' | ') });
-      AntiCheat.clearFlags(user.deviceId);
+      await AntiCheat.clearFlags(user.deviceId);
       Console.warn('AntiCheat', `Auto-ban aplicado em ${user.username}`);
-      await CheatController._sendWebhook(user, reasons.join(' | '), AntiCheat.getFlagCount(user.deviceId));
+      await CheatController._sendWebhook(user, reasons.join(' | '), flags, 'Banido');
+    } else if (flags === AntiCheat.LIMITS.reportsForReview) {
+      await CheatController._sendWebhook(user, reasons.join(' | '), flags, 'Revisão recomendada');
     }
   }
 
@@ -4763,10 +4793,10 @@ class CheatController {
       if (!target) return res.status(404).json({ message: 'User not found' });
 
       await UserModel.update(stumbleId, { isBanned: true, banReason: reason || 'Ban manual' });
-      AntiCheat.clearFlags(target.deviceId);
+      await AntiCheat.clearFlags(target.deviceId);
 
       Console.warn('AntiCheat', `Ban manual aplicado em ${target.username}: ${reason}`);
-      await CheatController._sendWebhook(target, reason || 'Ban manual', 0);
+      await CheatController._sendWebhook(target, reason || 'Ban manual', 0, 'Banido');
 
       return res.status(200).json({ success: true, message: `${target.username} banido` });
     } catch (err) {
@@ -4785,7 +4815,7 @@ class CheatController {
       if (!target) return res.status(404).json({ message: 'User not found' });
 
       await UserModel.update(stumbleId, { isBanned: false, banReason: '' });
-      AntiCheat.clearFlags(target.deviceId);
+      await AntiCheat.clearFlags(target.deviceId);
 
       Console.log('AntiCheat', `Unban aplicado em ${target.username}`);
       return res.status(200).json({ success: true, message: `${target.username} desbanido` });
@@ -4812,18 +4842,18 @@ class CheatController {
     }
   }
 
-  static async _sendWebhook(user, reason, flagCount) {
+  static async _sendWebhook(user, reason, flagCount, status = 'Alerta') {
     const webhookUrl = process.env.WebhookUrl;
     if (!webhookUrl) return;
     try {
       await axios.post(webhookUrl, {
         embeds: [{
-          title: "🔨 AntiCheat — Usuário Banido",
-          color: 0xff0000,
+          title: `AntiCheat — ${status}`,
+          color: status === 'Banido' ? 0xff0000 : 0xffaa00,
           fields: [
-            { name: "Usuário", value: user.username, inline: true },
-            { name: "StumbleId", value: user.stumbleId, inline: true },
-            { name: "Motivo", value: reason },
+            { name: "Usuário", value: String(user.username || 'unknown'), inline: true },
+            { name: "StumbleId", value: String(user.stumbleId || 'unknown'), inline: true },
+            { name: "Motivo", value: String(reason || '') },
             { name: "Flags", value: String(flagCount), inline: true }
           ],
           timestamp: new Date().toISOString()

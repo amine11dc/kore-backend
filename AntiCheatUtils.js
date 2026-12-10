@@ -1,65 +1,53 @@
 const Console = require("./ConsoleUtils");
+const SecurityUtils = require("./SecurityUtils");
 
-// Limites considerados impossíveis/suspeitos
+// Limits considered impossible/suspicious.
+// These are guards, not the only detection layer. Tune per mode as data arrives.
 const LIMITS = {
   maxXpPerRound: 5000,
   maxCrownsPerRound: 3,
   maxSkillRatingPerRound: 100,
-  maxRoundsPerMinute: 3,       // mais de 3 rounds/min = impossível
+  maxRoundsPerMinute: 6,
   maxGemsPerDay: 50000,
   maxCoinsPerDay: 500000,
-  maxReportsBeforeAutoBan: 5,  // reports de outros jogadores
+  reportsForReview: 5,
 };
 
-// Cache em memória de atividade recente por deviceId
-const activityCache = new Map(); // deviceId -> { rounds: [{ts}], lastCheck }
-
-function getActivity(deviceId) {
-  if (!activityCache.has(deviceId)) {
-    activityCache.set(deviceId, { rounds: [], flagCount: 0 });
-  }
-  return activityCache.get(deviceId);
-}
+const AUTO_BAN_REPORTS = String(process.env.AutoBanReports || "false").toLowerCase() === "true";
+const AUTO_BAN_ROUNDS = String(process.env.AutoBanRounds || "false").toLowerCase() === "true";
 
 class AntiCheatUtils {
-
   /**
-   * Verifica se os ganhos de um round são suspeitos.
-   * Retorna { flagged: bool, reasons: string[] }
+   * Checks whether the gains reported for a round are suspicious.
+   * Returns { flagged, reasons }.
    */
-  static checkRoundRewards({ xpGained, crownsGained, skillRatingGained, deviceId }) {
+  static async checkRoundRewards({ xpGained = 0, crownsGained = 0, skillRatingGained = 0, deviceId }) {
     const reasons = [];
 
     if (xpGained > LIMITS.maxXpPerRound) {
-      reasons.push(`XP impossível: ${xpGained} (max ${LIMITS.maxXpPerRound})`);
+      reasons.push(`XP above limit: ${xpGained} (max ${LIMITS.maxXpPerRound})`);
     }
     if (crownsGained > LIMITS.maxCrownsPerRound) {
-      reasons.push(`Crowns impossível: ${crownsGained} (max ${LIMITS.maxCrownsPerRound})`);
+      reasons.push(`Crowns above limit: ${crownsGained} (max ${LIMITS.maxCrownsPerRound})`);
     }
     if (skillRatingGained > LIMITS.maxSkillRatingPerRound) {
-      reasons.push(`SkillRating impossível: ${skillRatingGained} (max ${LIMITS.maxSkillRatingPerRound})`);
+      reasons.push(`Skill rating above limit: ${skillRatingGained} (max ${LIMITS.maxSkillRatingPerRound})`);
     }
 
-    // Velocidade de rounds
-    const activity = getActivity(deviceId);
-    const now = Date.now();
-    const oneMinuteAgo = now - 60_000;
-    activity.rounds = activity.rounds.filter(r => r.ts > oneMinuteAgo);
-    activity.rounds.push({ ts: now });
-
-    if (activity.rounds.length > LIMITS.maxRoundsPerMinute) {
-      reasons.push(`Velocidade suspeita: ${activity.rounds.length} rounds no último minuto`);
+    const rounds = await SecurityUtils.getStore().recordRound(deviceId);
+    if (rounds > LIMITS.maxRoundsPerMinute) {
+      reasons.push(`Suspicious speed: ${rounds} rounds in the last minute`);
     }
 
     if (reasons.length > 0) {
-      activity.flagCount = (activity.flagCount || 0) + 1;
+      await SecurityUtils.getStore().addFlag(deviceId, reasons.join(" | "), { source: "round" });
     }
 
     return { flagged: reasons.length > 0, reasons };
   }
 
   /**
-   * Verifica se o saldo de uma moeda está em valor impossível.
+   * Checks whether a balance is above the absolute maximum.
    */
   static checkBalanceAnomaly(currency, amount) {
     const limits = {
@@ -70,41 +58,57 @@ class AntiCheatUtils {
     };
     const max = limits[currency];
     if (max && amount > max) {
-      return { flagged: true, reason: `Saldo impossível de ${currency}: ${amount} (max ${max})` };
+      return { flagged: true, reason: `Impossible ${currency} balance: ${amount} (max ${max})` };
     }
     return { flagged: false };
   }
 
-  /**
-   * Verifica quantas flags acumuladas um device tem.
-   */
-  static getFlagCount(deviceId) {
-    return getActivity(deviceId).flagCount || 0;
+  static async getFlagCount(deviceId) {
+    return SecurityUtils.getStore().getFlagCount(deviceId);
+  }
+
+  static async getFlags(deviceId) {
+    return SecurityUtils.getStore().getFlags(deviceId);
+  }
+
+  static async addFlag(deviceId, reason, meta = {}) {
+    const count = await SecurityUtils.getStore().addFlag(deviceId, reason, meta);
+    Console.warn("AntiCheat", `Flag added for ${deviceId}: ${reason} (total: ${count})`);
+    return count;
+  }
+
+  static async clearFlags(deviceId) {
+    return SecurityUtils.getStore().clearFlags(deviceId);
+  }
+
+  static async getReportStats(deviceId) {
+    return SecurityUtils.getStore().getReportStats(deviceId);
   }
 
   /**
-   * Incrementa flag manualmente (ex: report de outro jogador).
+   * Reports alone never ban. This returns true only when the server operator
+   * explicitly enables AutoBanReports and the review threshold is reached.
    */
-  static addFlag(deviceId, reason) {
-    const activity = getActivity(deviceId);
-    activity.flagCount = (activity.flagCount || 0) + 1;
-    Console.warn("AntiCheat", `Flag adicionada para ${deviceId}: ${reason} (total: ${activity.flagCount})`);
-    return activity.flagCount;
+  static async shouldAutoBan(deviceId) {
+    if (!AUTO_BAN_REPORTS) return false;
+    const count = await this.getFlagCount(deviceId);
+    return count >= LIMITS.reportsForReview;
   }
 
   /**
-   * Retorna true se o device deve ser banido automaticamente.
+   * Round-based auto-ban is also opt-in. The default is to flag for review.
    */
-  static shouldAutoBan(deviceId) {
-    return this.getFlagCount(deviceId) >= LIMITS.maxReportsBeforeAutoBan;
+  static async shouldAutoBanRounds(deviceId) {
+    if (!AUTO_BAN_ROUNDS) return false;
+    const count = await this.getFlagCount(deviceId);
+    return count >= LIMITS.reportsForReview;
   }
 
-  /**
-   * Limpa o cache de um device (após ban ou revisão manual).
-   */
-  static clearFlags(deviceId) {
-    activityCache.delete(deviceId);
+  static isAutoBanReportsEnabled() {
+    return AUTO_BAN_REPORTS;
   }
 }
+
+AntiCheatUtils.LIMITS = LIMITS;
 
 module.exports = AntiCheatUtils;
