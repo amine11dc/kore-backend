@@ -809,7 +809,7 @@ async function generatePhotonJwt(user) {
 
 
 
-async function VerifyPhoton(req, res, user) {
+async function VerifyPhoton(req, res) {
   try {
     const tokenFromHeader = req.headers.authorization;
     if (!tokenFromHeader) {
@@ -819,11 +819,18 @@ async function VerifyPhoton(req, res, user) {
     try {
       const secret = process.env.Salt;
       const decoded = jwt.verify(tokenFromHeader, secret);
-      
-      if (decoded.stumbleId !== user.stumbleId || 
-          decoded.deviceId !== user.deviceId || 
-          decoded.username !== user.username) {
+      const user = await UserModel.findByStumbleId(decoded.stumbleId);
+
+      if (
+        !user ||
+        decoded.deviceId !== user.deviceId ||
+        decoded.username !== user.username
+      ) {
         return res.json({ ResultCode: -1, Message: "Token validation failed" });
+      }
+
+      if (user.isBanned) {
+        return res.json({ ResultCode: -1, Message: "Banned" });
       }
 
       return res.json({ ResultCode: 1, UserId: tokenFromHeader });
