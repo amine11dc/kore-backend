@@ -82,15 +82,21 @@ app.get('/version/get', (req, res) => {
   const encrypted = CryptoUtils.Encrypt(version);
   res.json(encrypted);
 });
+app.get("/api/v1/ping", async (req, res) => {
+  res.status(200).send("OK");
+});
+app.get("/onlinecheck", OnlineCheck);
+app.get("/photon/get", getAppId);
+app.get("/user/config", sendShared);
+app.get("/shared/:version/:type", sendShared);
+app.get("/admin/autorizados", sendADM);
+
 app.use(authenticate);
 
 
 app.post("/photon/auth", VerifyPhoton);
-app.get("/photon/get", getAppId);
-app.get("/onlinecheck", OnlineCheck);
 app.get("/matchmaking/filter", MatchmakingController.getMatchmakingFilter);
 app.post('/user/login', UserController.login);
-app.get('/user/config', sendShared);
 app.get('/usersettings', UserController.getSettings);
 app.post('/user/updateusername', UserController.updateUsername);
 app.post('/user/update', UserController.updateUsername);
@@ -98,7 +104,6 @@ app.put('/user/v2/updateusername', UserController.updateUsername);
 app.get('/user/deleteaccount', UserController.deleteAccount);
 app.post('/user/linkplatform', UserController.linkPlatform);
 app.post('/user/unlinkplatform', UserController.unlinkPlatform);
-app.get("/shared/:version/:type", sendShared);
 app.post('/user/profile', UserController.getProfile);
 app.post('/user-equipped-cosmetics/update', UserController.updateCosmetics);
 app.post('/user/cosmetics/addskin', UserController.addSkin);
@@ -146,7 +151,6 @@ app.post("/admin/anticheat/unban", CheatController.unbanUser);
 app.post("/admin/anticheat/review", CheatController.reviewReport);
 app.post("/user/creator-codes", CreatorCodeController.support);
 app.get("/user/creator-codes", CreatorCodeController.getCreator);
-app.get("/admin/autorizados", sendADM);
 app.get("/tournamentx/active", TournamentXController.getActive);
 app.get("/tournamentx/active/v2", TournamentXController.getActive);
 app.get("/tournamentx/seasons", TournamentXController.getSeasons);
@@ -157,10 +161,6 @@ app.post("/tournamentx/:tournamentId/join/v2", TournamentXController.join);
 app.post("/tournamentx/:tournamentId/leave", TournamentXController.leave);
 app.post("/tournamentx/:tournamentId/leave/v2", TournamentXController.leave);
 app.post("/round/tournament/finish/v2", TournamentXController.finish); 
-
-app.get("/api/v1/ping", async (req, res) => {
-  res.status(200).send("OK");
-});
 
 app.listen(PORT, () => {
   const currentDate = new Date().toLocaleString().replace(",", " |");
