@@ -112,7 +112,7 @@ app.get("/admin/autorizados", sendADM);
 app.use(authenticate);
 
 
-app.post("/photon/auth", VerifyPhoton);
+app.post("/photon/auth", SecurityUtils.loginLimiter, VerifyPhoton);
 app.get("/matchmaking/filter", MatchmakingController.getMatchmakingFilter);
 app.post('/user/login', SecurityUtils.loginLimiter, UserController.login);
 app.get('/usersettings', UserController.getSettings);
