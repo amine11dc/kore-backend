@@ -93,7 +93,10 @@ baselines (aim, movement, packet timing), and a review queue with appeals.
 
 ## Deployment notes
 
-- Render: Node runtime, `npm install` build, `npm start` start command, health
-  check `/api/v1/ping`, env vars above.
+- Render: `render.yaml` describes the service (Node, free plan, Frankfurt,
+  `npm install`, `npm start`, health check `/api/v1/ping`). Create a Blueprint
+  from the repo or enter the same values manually, then fill the `sync: false`
+  secrets. Service creation still requires a payment method on the Render
+  account; that gate is external to the code.
 - Keep `shared.json` in the deploy artifact; the server loads it at boot.
 - Rotate the GitHub token and database passwords after any sharing incident.

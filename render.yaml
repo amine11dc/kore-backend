@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: kore-backend
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/v1/ping
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: dbName
+        value: stumbleranked
+      - key: StrictAuth
+        value: "true"
+      - key: AutoBanReports
+        value: "false"
+      - key: AutoBanRounds
+        value: "false"
+      - key: mongoUri
+        sync: false
+      - key: Salt
+        sync: false
+      - key: LoginSalt
+        sync: false
+      - key: SharedSalt
+        sync: false
+      - key: AdminIds
+        sync: false
+      - key: WebhookUrl
+        sync: false
+      - key: CorsOrigins
+        sync: false
