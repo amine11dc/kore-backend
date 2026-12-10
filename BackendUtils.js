@@ -8,6 +8,7 @@ dotenv.config();
 const CryptoUtils = require("./CryptoUtils");
 const axios = require('axios');
 const zlib = require('zlib');
+const net = require('net');
 const AntiCheat = require("./AntiCheatUtils");
 const SecurityUtils = require("./SecurityUtils");
 
@@ -303,6 +304,17 @@ database.connect().catch(err => {
   process.exit(1);
 });
 
+function isPublicIp(value) {
+  if (!value) return false;
+  const ip = String(value).replace(/^::ffff:/i, "");
+  if (net.isIP(ip) === 0) return false;
+  if (ip === "::1" || ip.startsWith("127.")) return false;
+  if (ip.startsWith("10.") || ip.startsWith("192.168.") || ip.startsWith("169.254.")) return false;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return false;
+  if (/^(fc|fd|fe80)/i.test(ip)) return false;
+  return true;
+}
+
 class UserModel {
   static async create(ip, deviceId, platformData = {}) {
   const now = new Date();
@@ -312,16 +324,16 @@ class UserModel {
   let ipCountry = 'US';
   let ipRegion = 'NA';
   
-  try {
-    const response = await axios.get(`https://ipapi.co/${ip}/json/`);
-    if (response.data && response.data.country_code) {
-      ipCountry = response.data.country_code;
-      ipRegion = response.data.continent_code || 'NA';
+  if (isPublicIp(ip)) {
+    try {
+      const response = await axios.get(`https://ipapi.co/${ip}/json/`, { timeout: 3000 });
+      if (response.data && response.data.country_code) {
+        ipCountry = response.data.country_code;
+        ipRegion = response.data.continent_code || 'NA';
+      }
+    } catch (error) {
+      Console.warn('Geo', `IP lookup failed: ${error.response?.status || error.code || error.message}`);
     }
-  } catch (error) {
-    console.error('Erro ao detectar localização do IP:', error);
-    ipCountry = 'US';
-    ipRegion = 'NA';
   }
 
   const user = {
@@ -680,7 +692,12 @@ class UserModel {
     const authHeader = req.headers.authorization;
     req.user = null;
 
-    if (req.path == "/user/login" || req.path == "/user/config" || req.path == "/photon/get") {
+    if (
+      req.path == "/user/login" ||
+      req.path == "/user/config" ||
+      req.path == "/photon/get" ||
+      req.path == "/photon/auth"
+    ) {
       return next();
     }
    
@@ -702,7 +719,7 @@ class UserModel {
         authData = JSON.parse(decrypted);
       } catch (err) {
         Console.error("Auth", "Error parsing authorization header:", e);
-        return next();
+        return res.status(401).json("UNAUTHORIZED");
       }
     }
 
@@ -742,6 +759,22 @@ class UserModel {
     if (user.isBanned)
     {
         return res.status(403).json("BANNED");
+    }
+
+    // Session token verification. Disable only for emergency compatibility
+    // with legacy clients by setting StrictAuth=false in the environment.
+    const strictAuth = String(process.env.StrictAuth || "true").toLowerCase() !== "false";
+    if (strictAuth) {
+      const expected = Buffer.from(String(user.token || ""));
+      const supplied = Buffer.from(String(token || ""));
+      const tokenOk =
+        expected.length > 0 &&
+        supplied.length === expected.length &&
+        crypto.timingSafeEqual(expected, supplied);
+      if (!tokenOk) {
+        Console.warn("Auth", `Token mismatch for ${user.username || user.stumbleId}`);
+        return res.status(401).json("UNAUTHORIZED");
+      }
     }
 
     req.user = user;
@@ -1327,7 +1360,7 @@ static async login(req, res) {
       const { user } = req;
       const newUsername = `#${CryptoUtils.GenCaracters(11)}`;
       
-      await UserModel.update(user.deviceId, { username: newUsername });
+      await UserModel.update(user.stumbleId, { username: newUsername });
       await database.collections.Users.deleteOne({ deviceId: user.deviceId });
       
       res.json({ message: 'tchauuuuuuu brigado' });
@@ -1350,7 +1383,7 @@ static async login(req, res) {
       const platformIdMD5 = CryptoUtils.Hash('md5', platformId || `${platform}-${user.username}-${process.env.Salt}`);
       const updateField = `${platform}Id`;
 
-      const updatedUser = await UserModel.update(user.deviceId, { [updateField]: platformIdMD5 });
+      const updatedUser = await UserModel.update(user.stumbleId, { [updateField]: platformIdMD5 });
       res.json({ User: updatedUser, message: `Successfully linked ${platform} account` });
     } catch (err) {
       Console.error('Platform', 'Link error:', err);
@@ -1369,7 +1402,7 @@ static async login(req, res) {
       }
 
       const updateField = `${platform}Id`;
-      const updatedUser = await UserModel.update(user.deviceId, { [updateField]: '' });
+      const updatedUser = await UserModel.update(user.stumbleId, { [updateField]: '' });
       
       res.json({ User: updatedUser, message: `Successfully unlinked ${platform} account` });
     } catch (err) {
@@ -1392,7 +1425,18 @@ class RoundController {
         experience: 100
       };
 
-      const updatedUser = await UserModel.update(user.deviceId, {
+      await CheatController.checkRound(user, {
+        xpGained: rewards.experience,
+        crownsGained: rewards.crowns,
+        skillRatingGained: rewards.skillRating
+      });
+
+      const freshUser = await UserModel.findByStumbleId(user.stumbleId);
+      if (freshUser?.isBanned) {
+        return res.status(403).json("BANNED");
+      }
+
+      const updatedUser = await UserModel.update(user.stumbleId, {
         crowns: user.crowns + rewards.crowns,
         skillRating: user.skillRating + rewards.skillRating,
         experience: user.experience + rewards.experience
@@ -1522,7 +1566,7 @@ Console.log('Round', `Finishing custom round: ${round} for user: ${user.username
         return res.status(403).json("BANNED");
       }
 
-      const updatedUser = await UserModel.update(user.deviceId, {
+      const updatedUser = await UserModel.update(user.stumbleId, {
         crowns: user.crowns + rewards.crowns,
         skillRating: user.skillRating + rewards.skillRating,
         experience: user.experience + rewards.experience
@@ -1726,7 +1770,7 @@ class BattlePassController {
       }
 
       await UserModel.removeBalance(user.deviceId, 'gems', 1200);
-      await UserModel.update(user.deviceId, { 'battlePass.hasPurchased': true });
+      await UserModel.update(user.stumbleId, { 'battlePass.hasPurchased': true });
 
       const updatedUser = await UserModel.findByDeviceId(user.deviceId);
       res.json({ User: updatedUser });

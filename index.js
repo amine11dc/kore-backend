@@ -45,6 +45,7 @@ const PORT = process.env.PORT || 8080;
 const IsMaintenanceActive = false;
 
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: false }));
 
 const corsOrigins = String(process.env.CorsOrigins || "")
